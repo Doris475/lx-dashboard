@@ -20,7 +20,7 @@
     return HTML;
   }
 
-  var VER = '2.9.5';
+  var VER = '2.9.6';
   var KEY = 'lxExtOrbPos8';
   var NAMES = { 1: '状态卡', 2: '日历', 3: '计划日记', 4: '自由卡', 5: '查手机', 6: '设置' };
 
@@ -1622,21 +1622,14 @@
     }
   }
 
-  function tidy(el) {
+  /* 只清掉空段落；绝不再把整条消息气泡藏起来（正文安全第一） */
+  function tidyLight(el) {
     var ps = el.querySelectorAll('p');
     for (var i = ps.length - 1; i >= 0; i--) {
       var e = ps[i];
       if (!e.children.length && !e.textContent.trim()) {
         try { e.parentNode.removeChild(e); } catch (err) {}
       }
-    }
-    var inner = el.textContent.replace(/[\s\u200b]/g, '');
-    var mes = el.closest ? el.closest('.mes') : null;
-    if (!inner && !el.querySelector('img,canvas,svg,video')) {
-      el.setAttribute('data-lx-hidden', '1');
-      if (mes) { mes.setAttribute('data-lx-mes-hidden', '1'); mes.style.setProperty('display', 'none', 'important'); }
-    } else if (mes && mes.getAttribute('data-lx-mes-hidden') === '1') {
-      mes.removeAttribute('data-lx-mes-hidden'); mes.style.removeProperty('display');
     }
   }
 
@@ -1678,86 +1671,6 @@
        扩展自己解析数据时不会因为丢了换行而解析错 */
     return String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '&#10;');
   }
-  function getCtx() {
-    try { return (window.SillyTavern && SillyTavern.getContext) ? SillyTavern.getContext() : null; } catch (e) { return null; }
-  }
-  function saveSoft() {
-    var c0 = null;
-    try { c0 = getCtx(); } catch (e) {}
-    var tries = [
-      function () { return typeof saveChatDebounced === 'function' ? saveChatDebounced() : null; },
-      function () { return c0 && typeof c0.saveChatDebounced === 'function' ? c0.saveChatDebounced() : null; },
-      function () { return typeof saveChat === 'function' ? saveChat() : null; },
-      function () { return c0 && typeof c0.saveChat === 'function' ? c0.saveChat() : null; }
-    ];
-    for (var i = 0; i < tries.length; i++) {
-      try { if (tries[i]() != null) return; } catch (e) {}
-    }
-  }
-
-  /* 关键：把数据段从「消息本体」里换成一个 display:none 的 div。
-     这样不管酒馆怎么重绘、大退重进、暂停、换卡，存档里这一楼本身就没有正文数据了，
-     DOM 侧再怎么晚到也不会漏；同时原文还留在 div 里，量数据/仪表盘照样读得到。 */
-  function persistHide(el) {
-    try {
-      var mid = parseInt(el.getAttribute('mesid') || el.getAttribute('data-mesid') || '', 10);
-      var c = ctx(), msg = null;
-      if (mid >= 0 && c && c.chat) msg = c.chat[mid];
-      /* 兜底：id 取不到 / 与楼位对不上时，按正文前缀在聊天数组里找回这一楼。
-         以前这里直接返回 null，消息本体就一直留着数据段，下次重绘整段漏在正文。 */
-      if (!msg && c && c.chat) {
-        var pref = String(el.textContent || '').replace(/\s+/g, '').slice(0, 16);
-        if (pref) {
-          for (var fi = 0; fi < c.chat.length; fi++) {
-            var fm = c.chat[fi];
-            if (fm && String(fm.mes || '').replace(/\s+/g, '').indexOf(pref) === 0) { msg = fm; break; }
-          }
-        }
-      }
-      if (!msg) return null;
-      msg.extra = msg.extra || {};
-      if (typeof msg.extra.lxRaw === 'string' && msg.extra.lxRaw) {
-        /* 兼容早期只存了原文、没把 mes 清干净的楼：重跑时再补剪一次 */
-        var src0 = String(msg.mes || '');
-        var rr0 = findRanges(src0);
-        if (rr0.length) {
-          var a0 = rr0[0][0], b0 = rr0[rr0.length - 1][1];
-          msg.mes = (src0.slice(0, a0) + src0.slice(b0)).replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
-          saveSoft();
-        }
-        return msg.extra.lxRaw;
-      }
-
-      var src = String(msg.mes || '');
-      /* 兼容 2.9.0 写进去的隐藏 div：把原文捞出来、把壳从 mes 里删掉 */
-      if (src.indexOf('class="lx-src"') >= 0) {
-        var raw0 = '';
-        src = src.replace(/<div[^>]*class="lx-src"[^>]*>([\s\S]*?)<\/div>/gi, function (all, inner) {
-          raw0 += inner;
-          return '';
-        });
-        raw0 = unesc(raw0);
-        msg.mes = src.replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
-        msg.extra.lxRaw = raw0;
-        saveSoft();
-        return raw0;
-      }
-
-      var rr = findRanges(src);
-      if (!rr.length) return null;
-      var s0 = rr[0][0], e0 = rr[rr.length - 1][1];
-      var raw = src.slice(s0, e0);
-      /* 自定义实体卡 <ice>…</ice> 在数据段之前，别跟着一起丢，一并存进 lxRaw */
-      var ice = '', ir = /<(?:ice|free|custom_card)\s*>([\s\S]*?)<\/(?:ice|free|custom_card)>/gi, im;
-      while ((im = ir.exec(src))) ice += im[1];
-      /* 直接把数据段从消息本体里删掉：正文、存档、发给模型的上下文里都不会再有它 */
-      msg.mes = (src.slice(0, s0) + src.slice(e0)).replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
-      msg.extra.lxRaw = (ice.trim() ? '<ice>' + ice.trim() + '</ice>\n' : '') + raw;
-      msg.extra.lxHidden = 1;
-      saveSoft();
-      return raw;
-    } catch (e) { return null; }
-  }
 
   function unesc(x) {
     return String(x).replace(/&#10;/g, '\n').replace(/&#9;/g, '\t')
@@ -1766,28 +1679,19 @@
   }
 
   function stripOne(el) {
-    /* 2.9.0 写进去的隐藏 div：把原文搬进 extra.lxRaw，再从 DOM 和消息里删掉 */
+    /* 纯展示层隐藏：只动当前网页上的 DOM，不写回存档、不改消息本体、不藏整条气泡。
+       组件任何一步出问题，正文和存档都保持原样。 */
     var srcDiv = el.querySelector ? el.querySelector('.lx-src') : null;
     if (srcDiv) {
-      var raw1 = persistHide(el);
-      if (raw1 != null) { try { srcDiv.parentNode.removeChild(srcDiv); } catch (e) {} }
+      try { srcDiv.parentNode.removeChild(srcDiv); } catch (e) {}
       return;
     }
     var t = el.textContent || '';
     if (t.length > 120000) return;
     var ranges = findRanges(t);
-    if (!ranges.length) {
-      if (el.getAttribute('data-lx-hidden') === '1') {
-        el.style.removeProperty('display');
-        el.removeAttribute('data-lx-hidden');
-      }
-      return;
-    }
-    var hid = persistHide(el);
-    /* 存档楼位没对上、原文没存下来时，绝不能再剪 DOM：否则正文被掏空又找不回来 */
-    if (hid == null) return;
+    if (!ranges.length) return;
     cutRanges(el, ranges);
-    tidy(el);
+    tidyLight(el);
   }
 
   var cleanAgain = false, cleanResume = 0;
@@ -2030,14 +1934,16 @@
       if (document.hidden || frameBuilt || !SET.warm) return;
       try { buildCard(); ensureFrame(); } catch (e) {}
     }, { timeout: 6000 });
+    /* 只上报扩展自身的错误；酒馆本体、第三方库、其他插件抛的错不再弹气泡打扰用户 */
+    var CORE_ERR_FILE = /(i18n|^script\.js|jquery|marked|dexie|popper|tippy|backbone|socket\.io|tinymce|ckeditor|sortable|tabulator|moment|handlebars|dompurify|swiper|photoswipe|codemirror|highlight|clipboard|dragula|muuri|fuse|howler|wavesurfer|emoji|tagify|autosize|split|range|video|audio|polyfill|core-js|vendor|fonts?api|google|lodash|underscore|chart|d3|three|vue|react|angular)/i;
     window.addEventListener('error', function (ev) {
       try {
-        if (ev && ev.message) {
-          var loc = '';
-          if (ev.filename) loc = ev.filename.split('/').pop();
-          if (ev.lineno) loc += (loc ? ':' : '') + ev.lineno;
-          diag('出错：' + ev.message + (loc ? '  · ' + loc : ''), hardReload);
-        }
+        if (!ev || !ev.message) return;
+        var fn = ev.filename || '';
+        if (CORE_ERR_FILE.test(fn)) return;
+        var loc = fn.split('/').pop();
+        if (ev.lineno) loc += (loc ? ':' : '') + ev.lineno;
+        diag('出错：' + ev.message + (loc ? '  · ' + loc : ''), hardReload);
       } catch (e5) {}
     });
     window.addEventListener('resize', onResize);
