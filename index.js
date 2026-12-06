@@ -20,7 +20,7 @@
     return HTML;
   }
 
-  var VER = '2.9.3';
+  var VER = '2.9.5';
   var KEY = 'lxExtOrbPos8';
   var NAMES = { 1: '状态卡', 2: '日历', 3: '计划日记', 4: '自由卡', 5: '查手机', 6: '设置' };
 
@@ -334,6 +334,27 @@
   function ctx() { try { return SillyTavern.getContext(); } catch (e) { return null; } }
   var TAGRE = /[\[【](状态|计划|日记|手机|书摘|自由|日历)[\]】]/;
 
+  /* 兼容另一套 RP 模板：状态写在 <title> 的 [Tag|值] 标签和 <seeds> 当前状态里，
+     没有 <lx_data> / [状态] 段时，从这些标签合成状态卡字段 */
+  function titleFallback(s) {
+    var out = [];
+    function tag(k) {
+      var re = new RegExp('\\[\\s*' + k + '\\s*\\|([^\\]]*)\\]', 'i');
+      var mm = re.exec(s);
+      return mm ? mm[1].trim() : '';
+    }
+    var rel = tag('Relation'), loc = tag('Loc'), time = tag('Time'), wx = tag('Weather'), quote = tag('Quote');
+    var rels = rel.split(/[｜|]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    if (rels[0]) out.push('名字：' + rels[0]);
+    if (loc) out.push('地点：' + loc.replace(/[｜|]/g, ' · '));
+    if (time) out.push('这一处时间：' + time);
+    if (wx) out.push('天气：' + wx);
+    var st = /当前状态\s*[:：]\s*"([^"]*)"/.exec(s) || /当前状态\s*[:：]\s*([^\n\r]+)/.exec(s);
+    if (st && st[1]) out.push('心情：' + st[1].trim());
+    if (quote) out.push('寄语：' + quote);
+    return out.length ? '[状态]\n' + out.join('\n') : '';
+  }
+
   /* 宽松取值：正常标签 / 只有闭合标签 / 完全没标签（靠 [状态][计划] 分段）都能接 */
   function extractData(raw) {
     var s = String(raw || '');
@@ -369,10 +390,12 @@
         /* 没有 [状态][计划] 这类分段标签也行：只要有 2 行以上「字段：值」就认，
            补一个 [状态] 头，组件才知道这些字段归哪一节 */
         var kv = cut.match(/[^\n\r：:]{1,10}[：:]/g) || [];
-        if (kv.length < 2) return '';
-        cut = '[状态]\n' + cut;
+        if (kv.length < 2) cut = '';
+        else cut = '[状态]\n' + cut;
       }
     }
+    if (!cut.trim()) cut = titleFallback(s);
+    if (!cut.trim()) return '';
     if (iceHtml.trim()) cut = cut + '\n[自由]\n' + iceHtml.trim();
     return cut.replace(/[\[\u3010](状态|计划|日记|手机|书摘|自由|日历)[\]\u3011]/g, '[$1]')
       .replace(/<\s*\/\s*lx_data\s*>/ig, '')
@@ -1571,8 +1594,10 @@
     var nodes = [], brs = [], off = 0, n;
     while ((n = walker.nextNode())) {
       if (n.nodeType === 3) {
-        nodes.push([n, off, off + n.nodeValue.length]);
-        off += n.nodeValue.length;
+        var nv = n.nodeValue;
+        if (nv == null) continue;
+        nodes.push([n, off, off + nv.length]);
+        off += nv.length;
       } else if (n.tagName === 'BR') {
         brs.push([n, off]);
       }
@@ -1580,6 +1605,7 @@
     var from = ranges[0][0], to = ranges[ranges.length - 1][1];
     for (var k = 0; k < nodes.length; k++) {
       var node = nodes[k][0], s0 = nodes[k][1], e0 = nodes[k][2], keep = '';
+      if (node.nodeValue == null) continue;
       if (e0 <= from || s0 >= to) continue;
       for (var i = s0; i < e0; i++) {
         var hit = false;
@@ -1757,7 +1783,9 @@
       }
       return;
     }
-    persistHide(el);
+    var hid = persistHide(el);
+    /* 存档楼位没对上、原文没存下来时，绝不能再剪 DOM：否则正文被掏空又找不回来 */
+    if (hid == null) return;
     cutRanges(el, ranges);
     tidy(el);
   }
@@ -2003,7 +2031,14 @@
       try { buildCard(); ensureFrame(); } catch (e) {}
     }, { timeout: 6000 });
     window.addEventListener('error', function (ev) {
-      try { if (ev && ev.message) diag('出错：' + ev.message, hardReload); } catch (e5) {}
+      try {
+        if (ev && ev.message) {
+          var loc = '';
+          if (ev.filename) loc = ev.filename.split('/').pop();
+          if (ev.lineno) loc += (loc ? ':' : '') + ev.lineno;
+          diag('出错：' + ev.message + (loc ? '  · ' + loc : ''), hardReload);
+        }
+      } catch (e5) {}
     });
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', function () { setTimeout(onResize, 260); });
